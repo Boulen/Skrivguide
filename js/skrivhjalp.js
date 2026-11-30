@@ -13,12 +13,13 @@ var SKRIVHJALP_FILE = "skrivhjalp.json";
 var SKRIVHJALP_MAX = 50;           // max antal sparade körningar
 var SKRIVHJALP_MAX_CHARS = 12000;  // max längd på indatatexten
 
-// Snabbval: var dropdownval.json ligger. Standard = appens egen Skrivhjalp-mapp.
-// Med drive.file når appen bara mappar den själv skapat. Vill du testa en annan mapp:
-// sätt SKRIVHJALP_PRESET_ROOT_ID till mappens id (filen läggs då direkt i den mappen).
+// Snabbval: dropdownval.json (och settings.json, skrivhjalp.json) ligger i Blås egen Drive-mapp "Skrivhjälp".
+// Med drive.file är det inte säkert att appen får skriva i en mapp den inte själv skapat. Därför provas den
+// mappen vid start: fungerar det används den (gamla filer i appens egen Skrivhjalp-mapp kopieras dit en gång),
+// annars används appens egen mapp som förut och en rad i fliken säger det.
+var SKRIVHJALP_USER_FOLDER_ID = "12iNC_dJspMFQLbKFxdSETGbwGGN-_HNY";
 var SKRIVHJALP_PRESET_FILE = "dropdownval.json";
-var SKRIVHJALP_PRESET_ROOT_ID = null;
-var SKRIVHJALP_PRESET_FOLDER = SKRIVHJALP_PRESET_ROOT_ID ? [] : SKRIVHJALP_FOLDER;
+var skrivhjalpStore = { folder: SKRIVHJALP_FOLDER, root: undefined, fallback: false };
 var SKRIVHJALP_PRESET_MAX = 30;    // max snabbval per läge
 var SKRIVHJALP_PRESET_MAX_CHARS = 200;
 
@@ -98,9 +99,40 @@ var SKRIVHJALP_SYS = "Du är Skrivhjälp, en skicklig skrivassistent som hjälpe
   + "Behåll fakta, namn och siffror oförändrade.";
 
 // ---------------------------------------------------------------- Data
-async function skrivhjalpLoad() {
+// Väljer var filerna ska ligga (se SKRIVHJALP_USER_FOLDER_ID). Behörighetsfel (403/404) = använd appens egen mapp;
+// andra fel (nät, Drive nere) kastas vidare så inget hamnar på fel ställe av misstag.
+async function skrivhjalpInitStore() {
+  var legacy = { folder: SKRIVHJALP_FOLDER, root: undefined, fallback: false };
+  if (!SKRIVHJALP_USER_FOLDER_ID) { skrivhjalpStore = legacy; return; }
   try {
-    var d = await driveReadJson(SKRIVHJALP_FOLDER, SKRIVHJALP_FILE);
+    var files = [SKRIVHJALP_FILE, SKRIVHJALP_SETTINGS_FILE, SKRIVHJALP_PRESET_FILE];
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      try {
+        var cur = await driveReadJson([], f, SKRIVHJALP_USER_FOLDER_ID);
+        if (cur !== null) continue;
+        var old = await driveReadJson(SKRIVHJALP_FOLDER, f);          // flytta över tidigare data en gång
+        if (old !== null) await driveWriteJson([], f, old, SKRIVHJALP_USER_FOLDER_ID);
+        else if (f === SKRIVHJALP_FILE) await driveWriteJson([], f, { items: [] }, SKRIVHJALP_USER_FOLDER_ID);   // skrivprov
+      } catch (e2) {
+        // Inställningar/snabbval får inte stoppa fliken vid tillfälligt läsfel (de läses och felmarkeras senare); historiken gör det.
+        var perm = e2 && (e2.status === 403 || e2.status === 404);
+        if (perm || f === SKRIVHJALP_FILE) throw e2;
+      }
+    }
+    skrivhjalpStore = { folder: [], root: SKRIVHJALP_USER_FOLDER_ID, fallback: false };
+  } catch (e) {
+    if (e && (e.status === 403 || e.status === 404)) {
+      console.warn("Skrivhjälp: kunde inte använda din Drive-mapp, använder appens egen mapp", e);
+      skrivhjalpStore = { folder: SKRIVHJALP_FOLDER, root: undefined, fallback: true };
+    } else throw e;
+  }
+}
+
+async function skrivhjalpLoad() {
+  await skrivhjalpInitStore();
+  try {
+    var d = await driveReadJson(skrivhjalpStore.folder, SKRIVHJALP_FILE, skrivhjalpStore.root);
     skrivhjalpItems = (d && Array.isArray(d.items)) ? d.items : [];
     skrivhjalpReadFailed = false;
   } catch (e) { skrivhjalpReadFailed = true; throw e; }
@@ -156,7 +188,7 @@ function skrivhjalpApplyModes(saved) {
 }
 async function skrivhjalpSettingsLoad() {
   try {
-    var d = await driveReadJson(SKRIVHJALP_PRESET_FOLDER, SKRIVHJALP_SETTINGS_FILE, SKRIVHJALP_PRESET_ROOT_ID || undefined);
+    var d = await driveReadJson(skrivhjalpStore.folder, SKRIVHJALP_SETTINGS_FILE, skrivhjalpStore.root);
     skrivhjalpApplyModes(d && d.modes);
     skrivhjalpSettingsReadFailed = false;
   } catch (e) {
@@ -169,7 +201,7 @@ async function skrivhjalpSettingsLoad() {
 // ---- Snabbval (dropdownval.json) ----
 async function skrivhjalpPresetsLoad() {
   try {
-    var d = await driveReadJson(SKRIVHJALP_PRESET_FOLDER, SKRIVHJALP_PRESET_FILE, SKRIVHJALP_PRESET_ROOT_ID || undefined);
+    var d = await driveReadJson(skrivhjalpStore.folder, SKRIVHJALP_PRESET_FILE, skrivhjalpStore.root);
     skrivhjalpPresets = (d && d.byMode && typeof d.byMode === "object") ? d.byMode : {};
     skrivhjalpPresetsReadFailed = false;
   } catch (e) {
@@ -189,11 +221,11 @@ async function skrivhjalpPresetChange(modeId, fn) {
   local[modeId] = fn(Array.isArray(before[modeId]) ? before[modeId] : []);
   skrivhjalpPresets = local;
   try {
-    var next = await driveUpdateJson(SKRIVHJALP_PRESET_FOLDER, SKRIVHJALP_PRESET_FILE, function (d) {
+    var next = await driveUpdateJson(skrivhjalpStore.folder, SKRIVHJALP_PRESET_FILE, function (d) {
       if (!d.byMode || typeof d.byMode !== "object") d.byMode = {};
       d.byMode[modeId] = fn(Array.isArray(d.byMode[modeId]) ? d.byMode[modeId] : []);
       return d;
-    }, { defaultValue: { byMode: {} }, rootId: SKRIVHJALP_PRESET_ROOT_ID || undefined });
+    }, { defaultValue: { byMode: {} }, rootId: skrivhjalpStore.root });
     skrivhjalpPresets = next.byMode;
     return true;
   } catch (e) {
@@ -216,10 +248,10 @@ function skrivhjalpRemovePreset(modeId, text) {
 async function skrivhjalpSaveItem(item) {
   if (skrivhjalpReadFailed) return false;
   try {
-    var next = await driveUpdateJson(SKRIVHJALP_FOLDER, SKRIVHJALP_FILE, function (d) {
+    var next = await driveUpdateJson(skrivhjalpStore.folder, SKRIVHJALP_FILE, function (d) {
       d.items = mergeListsById([item], Array.isArray(d.items) ? d.items : []).slice(0, SKRIVHJALP_MAX);
       return d;
-    }, { defaultValue: { items: [] } });
+    }, { defaultValue: { items: [] }, rootId: skrivhjalpStore.root });
     skrivhjalpItems = next.items;
     skrivhjalpPaintHistory();
     return true;
@@ -232,11 +264,11 @@ async function skrivhjalpSaveItem(item) {
 async function skrivhjalpDeleteItems(idOrNull) {
   if (skrivhjalpReadFailed) return false;
   try {
-    var next = await driveUpdateJson(SKRIVHJALP_FOLDER, SKRIVHJALP_FILE, function (d) {
+    var next = await driveUpdateJson(skrivhjalpStore.folder, SKRIVHJALP_FILE, function (d) {
       var cur = Array.isArray(d.items) ? d.items : [];
       d.items = idOrNull == null ? [] : cur.filter(function (x) { return x.id !== idOrNull; });
       return d;
-    }, { defaultValue: { items: [] } });
+    }, { defaultValue: { items: [] }, rootId: skrivhjalpStore.root });
     skrivhjalpItems = next.items;
     skrivhjalpPaintHistory();
     return true;
@@ -794,7 +826,8 @@ function skrivhjalpRender(body) {
     + "<textarea class='ta' id='skrivhjalp-text' maxlength='" + SKRIVHJALP_MAX_CHARS + "' style='min-height:150px' placeholder='" + esc(m.placeholder) + "'>" + esc(skrivhjalpDraft.text) + "</textarea>"
     + "<div id='skrivhjalp-controls'></div>"
     + "<div id='skrivhjalp-result' class='mt20'></div>"
-    + "<div id='skrivhjalp-history' class='mt20'></div>";
+    + "<div id='skrivhjalp-history' class='mt20'></div>"
+    + (skrivhjalpStore.fallback ? "<div class='enote' id='skrivhjalp-fallback' style='margin-top:14px'>Sparar i appens egen mapp (Skrivguiden › Skrivhjalp). Appen fick inte skriva i din Drive-mapp “Skrivhjälp”.</div>" : "");
   var ta = body.querySelector("#skrivhjalp-text");
   body.querySelector("#skrivhjalp-settings-btn").onclick = skrivhjalpOpenSettings;
   autoGrowTextarea(ta);
@@ -1071,8 +1104,8 @@ function skrivhjalpOpenSettings() {
     var btn = ovApi.foot.querySelector("#sh-set-save");
     btn.disabled = true; btn.textContent = "Sparar...";
     try {
-      await driveUpdateJson(SKRIVHJALP_PRESET_FOLDER, SKRIVHJALP_SETTINGS_FILE, function (d) { d.modes = saved; return d; },
-        { defaultValue: {}, rootId: SKRIVHJALP_PRESET_ROOT_ID || undefined });
+      await driveUpdateJson(skrivhjalpStore.folder, SKRIVHJALP_SETTINGS_FILE, function (d) { d.modes = saved; return d; },
+        { defaultValue: {}, rootId: skrivhjalpStore.root });
       skrivhjalpApplyModes(saved);
       ovApi.close();
       skrivhjalpPaintControls();
@@ -1106,6 +1139,7 @@ onSignOut(function () {
   skrivhjalpReadFailed = false;
   skrivhjalpPresets = {};
   skrivhjalpPresetsReadFailed = false;
+  skrivhjalpStore = { folder: SKRIVHJALP_FOLDER, root: undefined, fallback: false };
   skrivhjalpModes = SKRIVHJALP_MODES.slice();
   skrivhjalpSettingsReadFailed = false;
   skrivhjalpDraft = { text: "", mode: "omformulera", opts: {}, extra: "" };
