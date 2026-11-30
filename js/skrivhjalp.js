@@ -422,7 +422,6 @@ async function skrivhjalpRun() {
   skrivhjalpResult = item;
   skrivhjalpPaintControls();
   skrivhjalpPaintResult();
-  skrivhjalpSaveItem(item);
 }
 
 // Shift+Enter klickar på huvudknappen (kör valt läge) i varje textruta på fliken.
@@ -495,7 +494,31 @@ async function skrivhjalpFollowUp() {
   });
   skrivhjalpResult = next;
   skrivhjalpPaintResult(true);
-  skrivhjalpSaveItem(next);
+}
+
+// ---- 📌 Spara: inget sparas automatiskt. Knappen skriver körningen (alla förslag + chatt) till historiken ("Senaste"). ----
+function skrivhjalpPinSig(it) {
+  return JSON.stringify([it.output, it.changes || "", it.info || "",
+    (it.alts || []).map(function (a) { return [a.output, a.changes || "", a.info || ""]; }),
+    (it.chat || []).map(function (c) { return [c.role, c.content, !!c.updated]; })]);
+}
+// "none" = inte sparad, "saved" = sparad och oförändrad, "dirty" = sparad men ändrad sedan dess
+function skrivhjalpPinState(r) {
+  var saved = skrivhjalpItems.find(function (x) { return x.id === r.id; });
+  if (!saved) return "none";
+  return skrivhjalpPinSig(saved) === skrivhjalpPinSig(r) ? "saved" : "dirty";
+}
+async function skrivhjalpPin() {
+  var r = skrivhjalpResult;
+  if (!r || r.error || !r.id || !r.output || skrivhjalpChatBusy || skrivhjalpBusy || skrivhjalpReadFailed) return;
+  var state = skrivhjalpPinState(r);
+  if (state === "saved") await skrivhjalpDeleteItems(r.id);   // nytt tryck på sparad = ta bort ur historiken
+  else {
+    var item = Object.assign({}, r, { updatedAt: new Date().toISOString() });
+    delete item.moreErr;
+    await skrivhjalpSaveItem(item);
+  }
+  skrivhjalpPaintResult();
 }
 
 // ---- Fler förslag: nytt, annorlunda alternativ under de tidigare (som ligger kvar) ----
@@ -535,7 +558,6 @@ async function skrivhjalpMore() {
   skrivhjalpPaintResult();
   var last = document.querySelector("#skrivhjalp-result [data-sh-block]:last-of-type");
   if (last && last.scrollIntoView) last.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  skrivhjalpSaveItem(next);
 }
 
 // ---------------------------------------------------------------- Ritning
@@ -707,6 +729,7 @@ function skrivhjalpPaintResult(keepChatFocus) {
   if (r.error) { el.innerHTML = "<div class='confirm-msg' style='color:var(--error)'>" + esc(r.error) + "</div>"; return; }
   var isGuide = r.mode === "guida", isFix = r.mode === "ratta";
   var blocks = [{ o: r.output, c: r.changes, i: r.info }].concat((r.alts || []).map(function (a) { return { o: a.output, c: a.changes, i: a.info }; }));
+  var pinState = skrivhjalpPinState(r);
   var h = blocks.map(function (b, n) {
     var sfx = n ? "-" + n : "";
     var head = blocks.length > 1 ? "Förslag " + (n + 1) : (isGuide ? "Utkast" : "Resultat");
@@ -723,6 +746,10 @@ function skrivhjalpPaintResult(keepChatFocus) {
     }
     return t + "<div class='row' style='flex-wrap:wrap'>"
       + "<button type='button' class='action-btn' id='skrivhjalp-copy" + sfx + "'>📋 Kopiera</button>"
+      + "<button type='button' class='action-btn' id='skrivhjalp-pin" + sfx + "' data-state='" + pinState + "'"
+        + (pinState === "saved" ? " style='color:var(--main);border-color:var(--main)'" : "")
+        + (skrivhjalpReadFailed ? " disabled title='Historiken kunde inte läsas från Drive, så sparande är avstängt'" : (pinState === "saved" ? " title='Sparad under Senaste. Tryck för att ta bort.'" : " title='Spara under Senaste'")) + ">"
+        + (pinState === "saved" ? "📌 Sparad ✓" : pinState === "dirty" ? "📌 Uppdatera" : "📌 Spara") + "</button>"
       + "<button type='button' class='action-btn' id='skrivhjalp-reuse" + sfx + "'>↩ Använd som ny text</button></div>"
       + "<div class='copy-ok' id='skrivhjalp-copyok" + sfx + "'>Kopierad!</div></div>";
   }).join("");
@@ -760,6 +787,7 @@ function skrivhjalpPaintResult(keepChatFocus) {
       var ok = document.getElementById("skrivhjalp-copyok" + sfx);
       if (ok) { ok.classList.add("vis"); setTimeout(function () { ok.classList.remove("vis"); }, 1800); }
     };
+    el.querySelector("#skrivhjalp-pin" + sfx).onclick = skrivhjalpPin;
     el.querySelector("#skrivhjalp-reuse" + sfx).onclick = function () {
       skrivhjalpDraft.text = b.o;
       skrivhjalpResult = null;
