@@ -1,6 +1,5 @@
-=== Start 2026-12-02  2:42:24,23 === 
+=== Start 2026-12-02  2:45:04,92 === 
 git version 2.56.1.windows.2
 Reset branch 'main'
-M	index.html
 M	ladda_upp_logg.txt
 Your branch is up to date with 'origin/main'.
